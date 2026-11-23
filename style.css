@@ -565,6 +565,21 @@
     border-color: var(--background-modifier-accent);
 }
 
+.lefferzin-quick-action-vpn-off {
+    background: color-mix(in srgb, var(--status-danger) 20%, var(--background-secondary));
+    border-color: color-mix(in srgb, var(--status-danger) 60%, var(--background-modifier-accent));
+}
+
+.lefferzin-quick-action-vpn-off strong {
+    color: var(--text-danger);
+}
+
+.lefferzin-quick-action-vpn-off:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--status-danger) 30%, var(--background-secondary));
+    border-color: var(--status-danger);
+    color: var(--text-danger);
+}
+
 .lefferzin-settings-sidebar-controls .lefferzin-settings-toggle-copy strong {
     font-size: 12px;
 }

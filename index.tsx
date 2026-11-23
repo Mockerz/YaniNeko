@@ -1496,7 +1496,7 @@ function QuickMenuSettings() {
         "updateFrequency",
     ]);
     const [status, setStatus] = useState<PluginVpnStatus | null>(null);
-    const [busyAction, setBusyAction] = useState<"optimize" | "refresh" | null>(null);
+    const [busyAction, setBusyAction] = useState<"optimize" | "refresh" | "vpn" | null>(null);
     const [routePauseSeconds, setRoutePauseSeconds] = useState(0);
     const [actionMessage, setActionMessage] = useState("");
     const [routes, setRoutes] = useState<ProtonRouteEntry[]>([]);
@@ -1604,6 +1604,39 @@ function QuickMenuSettings() {
         }
     };
 
+    const toggleVpn = async () => {
+        if (!Native || busyAction) return;
+        setBusyAction("vpn");
+        try {
+            const current = status ?? await Native.getVpnStatus() as PluginVpnStatus;
+            if (current.active) {
+                autoEnablePaused = true;
+                setActionMessage("Desligando toda a VPN...");
+                const stopped = await Native.shutdown(false) as { success?: boolean; error?: string; message?: string };
+                if (stopped.success === false) throw new Error(stopped.error || stopped.message || "Não foi possível desligar a VPN.");
+                stopPresence();
+                updateRouteInfo(null, null, null, null);
+                setActionMessage("VPN desligada. Clique novamente para ligar.");
+                showToast("VPN desligada.", "message");
+            } else {
+                autoEnablePaused = false;
+                setActionMessage("Ligando a VPN...");
+                const enabled = await Native.enable(false) as { success?: boolean; error?: string; message?: string };
+                if (enabled.success === false) throw new Error(enabled.error || enabled.message || "Não foi possível ligar a VPN.");
+                await refreshPresenceStatus();
+                setActionMessage("VPN ligada.");
+                showToast("VPN ligada.", "success");
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            setActionMessage(`VPN: ${message}`);
+            showToast(`Não foi possível alterar a VPN: ${message}`, "failure");
+        } finally {
+            setBusyAction(null);
+            await refreshStatus();
+        }
+    };
+
     const statusLabel = status?.active
         ? `VPN ativa${status.routeLabel ? ` · ${status.routeLabel}` : ""}`
         : "Conexão normal do Discord";
@@ -1665,7 +1698,16 @@ function QuickMenuSettings() {
                     disabled={!Native || quickBusy}
                 >
                     <strong>Tela travando?</strong>
-                    <span>Faz a mesma otimização: desliga a VPN por 5 segundos, otimiza a rota e mantém o Discord aberto.</span>
+                    <span>Se você estiver assistindo algo e começar a travar, tente clicar aqui. Caso não funcione, clique em Desligar VPN.</span>
+                </button>
+                <button
+                    type="button"
+                    className={`lefferzin-quick-action lefferzin-quick-action-vpn${status && !status.active ? " lefferzin-quick-action-vpn-off" : ""}`}
+                    onClick={() => void toggleVpn()}
+                    disabled={!Native || quickBusy}
+                >
+                    <strong>{busyAction === "vpn" ? "Alterando VPN..." : status?.active ? "Desligar VPN" : "Ligar VPN"}</strong>
+                    <span>{status?.active ? "Finaliza e desliga toda a VPN. Clique novamente para ligar." : "A VPN está desligada. Clique para ligar novamente."}</span>
                 </button>
             </div>
 
