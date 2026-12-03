@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { execFileSync } from "child_process";
+import { createHash, randomUUID } from "crypto";
 import { app } from "electron";
 
 import * as proton from "./vpn-proton";
@@ -49,6 +50,7 @@ export interface ProtonOptimizationOptions {
 }
 
 const OWNER_FILE = "owner.lock";
+const OWNER_LOCK_GRACE_MS = 5_000;
 const MIGRATION_FILE = "migration-v1.json";
 const PROFILE_FILE = "wireguard.conf";
 const SERVICE_CONFIG_FILE = "wiresock-discord.conf";
@@ -1058,7 +1060,7 @@ export class PluginVpnController {
             return { success: true, state: "active", message: this.statusMessage() };
         } catch (error) {
             this.stopWatchdog();
-            if (started || (await this.inspect())?.active !== false) {
+            if (owner && (started || (await this.inspect())?.active !== false)) {
                 // Mesmo depois de uma ativação parcial, nunca use a limpeza
                 // global automaticamente. A inspeção do perfil/serviço é a
                 // única prova autorizada para parar o que pertence ao plugin;
@@ -1070,8 +1072,10 @@ export class PluginVpnController {
                     return { success: false, state: this.state, error: `A ativação falhou e a rede não foi restaurada: ${cleanup.error || "limpeza incompleta"}.` };
                 }
             }
-            if (owner) this.releaseOwnership(owner);
-            this.removeProbe();
+            if (owner) {
+                this.removeProbe();
+                this.releaseOwnership(owner);
+            }
             this.state = "inactive";
             const message = errorMessage(error);
             this.setDiagnostic("wireguard", false, message);
@@ -1571,9 +1575,12 @@ export class PluginVpnController {
             createdAt: Date.now(),
         };
         try {
-            const descriptor = fs.openSync(this.ownerPath, "wx");
-            fs.writeFileSync(descriptor, JSON.stringify(owner), "utf8");
-            fs.closeSync(descriptor);
+            try {
+                this.createOwner(owner);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "EEXIST" || inspection.active || !this.backUpInvalidOwner()) throw error;
+                this.createOwner(owner);
+            }
         } catch (error) {
             const current = this.readOwner();
             if (current && processAlive(current.pid)) throw new Error("Outra instância do GoLiveBypass já controla a VPN.");
@@ -1581,6 +1588,89 @@ export class PluginVpnController {
         }
         this.probePath = undefined;
         return owner;
+    }
+
+    private createOwner(owner: VpnOwnerRecord): void {
+        const temporary = `${this.ownerPath}.${randomUUID()}.tmp`;
+        try {
+            fs.writeFileSync(temporary, JSON.stringify(owner), { encoding: "utf8", flag: "wx" });
+            // Publica o JSON completo sem sobrescrever o lock de outra instância.
+            fs.linkSync(temporary, this.ownerPath);
+        } finally {
+            try { fs.rmSync(temporary, { force: true }); } catch {}
+        }
+    }
+
+    private backUpInvalidOwner(): boolean {
+        let snapshot: fs.Stats;
+        let contents: Buffer;
+        try {
+            snapshot = fs.lstatSync(this.ownerPath);
+            if (!snapshot.isFile() || Date.now() - snapshot.mtimeMs < OWNER_LOCK_GRACE_MS) return false;
+            contents = fs.readFileSync(this.ownerPath);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+            throw error;
+        }
+        const raw = contents.toString("utf8");
+        if (this.parseOwner(raw)) return true; // Outra instância publicou um registro completo.
+        // Mesmo em um JSON truncado, preserve o lock se houver um PID ativo.
+        const pid = Number(/"pid"\s*:\s*(\d+)(?![\d.])/.exec(raw)?.[1]);
+        if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
+            try {
+                process.kill(pid, 0);
+                return false;
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
+            }
+        }
+
+        const digest = createHash("sha256").update(contents).digest("hex");
+        const identity = createHash("sha256")
+            .update(JSON.stringify([snapshot.dev, snapshot.ino, snapshot.birthtimeMs, snapshot.mtimeMs, digest]))
+            .digest("hex").slice(0, 24);
+        const backup = `${this.ownerPath}.invalid-${identity}.bak`;
+        // File.Move sem sobrescrita impede que dois processos recuperando o
+        // mesmo arquivo movam também o lock novo publicado pelo vencedor.
+        const script = `
+            $ErrorActionPreference = 'Stop'
+            $source = $env:YANI_OWNER_LOCK_SOURCE
+            $backup = $env:YANI_OWNER_LOCK_BACKUP
+            try {
+                if (![IO.File]::Exists($source) -or [IO.File]::Exists($backup)) { exit 3 }
+                $file = [IO.FileInfo]::new($source)
+                if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                    ([DateTimeOffset]$file.LastWriteTimeUtc).ToUnixTimeMilliseconds() -ne [long]$env:YANI_OWNER_LOCK_MTIME) { exit 3 }
+                $sha = [Security.Cryptography.SHA256]::Create()
+                try { $digest = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($source))).Replace('-', '') }
+                finally { $sha.Dispose() }
+                if ($digest -ne $env:YANI_OWNER_LOCK_DIGEST) { exit 3 }
+                [IO.File]::Move($source, $backup)
+            } catch {
+                if ([IO.File]::Exists($backup) -or ![IO.File]::Exists($source)) { exit 3 }
+                throw
+            }
+        `;
+        try {
+            execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+                windowsHide: true,
+                timeout: 5_000,
+                stdio: "ignore",
+                env: {
+                    ...process.env,
+                    YANI_OWNER_LOCK_SOURCE: this.ownerPath,
+                    YANI_OWNER_LOCK_BACKUP: backup,
+                    YANI_OWNER_LOCK_MTIME: String(Math.floor(snapshot.mtimeMs)),
+                    YANI_OWNER_LOCK_DIGEST: digest,
+                },
+            });
+        } catch (error) {
+            const { status, code } = error as { status?: number; code?: string };
+            if (status === 3) return true;
+            throw new Error(`Não foi possível preservar o lock inválido da VPN (${code ?? status ?? "falha do PowerShell"}).`);
+        }
+        this.options.log("warn", "lock inválido da VPN preservado em backup; tentando ativar novamente");
+        return true;
     }
 
     private adoptOwnership(previous: VpnOwnerRecord | null, inspection: windows.WireSockInspection): void {
@@ -1598,8 +1688,13 @@ export class PluginVpnController {
     }
 
     private readOwner(): VpnOwnerRecord | null {
+        try { return this.parseOwner(fs.readFileSync(this.ownerPath, "utf8")); }
+        catch { return null; }
+    }
+
+    private parseOwner(raw: string): VpnOwnerRecord | null {
         try {
-            const value = JSON.parse(fs.readFileSync(this.ownerPath, "utf8")) as Partial<VpnOwnerRecord>;
+            const value = JSON.parse(raw) as Partial<VpnOwnerRecord>;
             const pid = value.pid;
             const generation = value.generation;
             const profilePath = value.profilePath;
@@ -1630,7 +1725,7 @@ export class PluginVpnController {
 
     private releaseOwnership(owner: VpnOwnerRecord): void {
         const current = this.readOwner();
-        if (!current || current.kind !== owner.kind || current.configPath !== owner.configPath) return;
+        if (!current || current.pid !== owner.pid || current.createdAt !== owner.createdAt || current.generation !== owner.generation) return;
         try { fs.rmSync(this.ownerPath, { force: true }); } catch (error) { this.options.log("warn", "não consegui remover lock da VPN", { erro: errorMessage(error) }); }
     }
 
