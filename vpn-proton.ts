@@ -2,7 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { randomUUID } from "crypto";
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { StringDecoder } from "string_decoder";
 
 import { safeDiagnosticDetail } from "./vpn-types";
@@ -93,6 +93,8 @@ export interface ConfgenResult {
 export const MEASUREMENT_CRITERION_VERSION = 5;
 const MAX_STDOUT_BYTES = 512 * 1024;
 const MAX_STDERR_BYTES = 512 * 1024;
+const PROTECTED_SESSION_HEADER = "GoLiveBypass-DPAPI-Session-v1\n";
+const protectedSessionUsers = new Map<string, { fingerprint: string; username: string }>();
 const GENERIC_PLAN_ERROR = "Não foi possível confirmar o plano Proton.";
 // O proton-confgen mantém uma conexão durante a operação. Instâncias
 // simultâneas podem ser recusadas pelo Proton como conexão duplicada.
@@ -484,11 +486,43 @@ function commitSessionFile(source: string, target: string): void {
     }
 }
 
+export function isProtectedProtonSession(raw: string): boolean {
+    return raw.startsWith(PROTECTED_SESSION_HEADER);
+}
+
 export function savedSessionUsername(dataDir: string): string {
+    const sessionFile = protonSessionFile(dataDir);
     try {
-        const value = JSON.parse(fs.readFileSync(protonSessionFile(dataDir), "utf8")) as { username?: unknown };
+        const raw = fs.readFileSync(sessionFile, "utf8");
+        if (isProtectedProtonSession(raw)) return protectedSessionUsername(sessionFile);
+        protectedSessionUsers.delete(sessionFile);
+        const value = JSON.parse(raw) as { username?: unknown };
         return typeof value.username === "string" ? value.username.trim() : "";
-    } catch { return ""; }
+    } catch {
+        protectedSessionUsers.delete(sessionFile);
+        return "";
+    }
+}
+
+function protectedSessionUsername(sessionFile: string): string {
+    const fingerprint = () => {
+        const stat = fs.statSync(sessionFile, { bigint: true });
+        return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    };
+    const before = fingerprint();
+    const cached = protectedSessionUsers.get(sessionFile);
+    if (cached?.fingerprint === before) return cached.username;
+    protectedSessionUsers.delete(sessionFile);
+
+    // O helper usa DPAPI sob o usuário do Windows e retorna apenas o nome salvo.
+    const result = spawnSync(findProtonConfgenExe(), ["-session-file", sessionFile, "-session-username", "-json"], {
+        encoding: "utf8", windowsHide: true, timeout: 2_000, maxBuffer: 16 * 1024,
+    });
+    if (result.status !== 0 || before !== fingerprint()) return "";
+    const response = parseConfgenJson(result.stdout);
+    const username = response?.success === true && typeof response.username === "string" ? response.username.trim() : "";
+    if (username) protectedSessionUsers.set(sessionFile, { fingerprint: before, username });
+    return username;
 }
 
 export function parseCaptchaUrl(rawUrl: string): { url: string; challenge: string; origin: string } | null {

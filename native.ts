@@ -469,9 +469,18 @@ function setStoredUsername(username: string): boolean {
 function readUsableProtonSession(): string | null {
     try {
         const raw = readFileSync(PROTON_SESSION_FILE, "utf8");
-        const value = JSON.parse(raw) as { username?: unknown };
-        return typeof value.username === "string" && value.username.trim() ? raw : null;
+        return readSessionUsername(raw) ? raw : null;
     } catch { return null; }
+}
+
+function hasLocalProtonSession(): boolean {
+    try {
+        const raw = readFileSync(PROTON_SESSION_FILE, "utf8");
+        return proton.isProtectedProtonSession(raw) || Boolean(readSessionUsername(raw));
+    } catch (error) {
+        // Uma falha de leitura não prova que o arquivo de sessão está ausente.
+        return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    }
 }
 
 async function backupProtonSession(): Promise<boolean> {
@@ -486,7 +495,7 @@ async function backupProtonSession(): Promise<boolean> {
 }
 
 function restoreProtonSession(): Promise<boolean> {
-    if (readUsableProtonSession()) return Promise.resolve(false);
+    if (hasLocalProtonSession()) return Promise.resolve(false);
     if (Date.now() < sessionBackupNextAttempt) return Promise.resolve(false);
     if (sessionBackupRestore) return sessionBackupRestore;
     sessionBackupNextAttempt = Date.now() + 60_000;
@@ -504,6 +513,7 @@ function restoreProtonSession(): Promise<boolean> {
         const configuredUsername = controllerSettings().protonUsername.trim();
         if (configuredUsername && configuredUsername.toLowerCase() !== username.toLowerCase())
             throw new Error("o backup remoto pertence a outra conta Proton");
+        if (hasLocalProtonSession()) return false;
         const temporary = `${PROTON_SESSION_FILE}.${process.pid}.restore.tmp`;
         mkdirSync(VPN_DATA_DIR, { recursive: true });
         writeFileSync(temporary, raw, { encoding: "utf8", mode: 0o600 });
