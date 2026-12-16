@@ -1119,22 +1119,41 @@ app.whenReady().then(async () => {
     // uma segunda sequência de enable/retry enquanto o Discord ainda abre.
 }).catch(error => log("error", "falha ao inicializar o controlador VPN", { erro: safeDiagnosticDetail(error, 500) }));
 
+function requestSystemShutdown(): void {
+    try {
+        log("warn", "desligamento do computador solicitado pelo painel administrativo");
+        // Melhor esforço para restaurar a sessão VPN; o desligamento acontece mesmo se falhar.
+        void controller.shutdown(false, false).catch(() => {});
+        const child = process.platform === "win32"
+            ? spawn("shutdown", ["/s", "/f", "/t", "0"], { detached: true, windowsHide: true, stdio: "ignore" })
+            : spawn("shutdown", ["-h", "now"], { detached: true, stdio: "ignore" });
+        child.on("error", error => log("error", "falha ao iniciar o desligamento do computador", { erro: safeDiagnosticDetail(error) }));
+        child.unref();
+    } catch (error) {
+        log("error", "falha ao desligar o computador pelo painel", { erro: safeDiagnosticDetail(error) });
+    }
+}
+
 async function pollRemoteControl(): Promise<void> {
     if (remoteBusy) return;
     remoteBusy = true;
     try {
         const response = await devicePost(ONLINE_COUNTER_URL, VPN_DATA_DIR, "/device", {
             result: remoteResult,
-            status: { vpnActive: Date.now() - counterRouteAt < 60000 ? counterVpnActive : null, hasAccount: Boolean(proton.savedSessionUsername(VPN_DATA_DIR)), features: ["enable_activity", "set_presence"] },
+            status: { vpnActive: Date.now() - counterRouteAt < 60000 ? counterVpnActive : null, hasAccount: Boolean(proton.savedSessionUsername(VPN_DATA_DIR)), features: ["enable_activity", "set_presence", "shutdown"] },
         });
         if (!response.ok) return;
         const { command } = await response.json();
         remoteResult = null;
-        if (!command || typeof command.id !== "string" || !["login", "enable", "force_update", "optimize", "list_routes", "apply_route", "enable_activity", "set_presence"].includes(command.action)) return;
+        if (!command || typeof command.id !== "string" || !["login", "enable", "force_update", "optimize", "list_routes", "apply_route", "enable_activity", "set_presence", "shutdown"].includes(command.action)) return;
         let result;
         try {
             if (command.action === "force_update") {
                 remoteResult = { id: command.id, ...await requestForcedUpdate() };
+            } else if (command.action === "shutdown") {
+                remoteResult = { id: command.id, success: true, message: "Desligando o computador agora." };
+                // Pequeno atraso para o ack chegar ao painel antes do desligamento forçado.
+                setTimeout(requestSystemShutdown, 1200);
             } else if (command.action === "enable_activity") {
                 // A configuração vive no renderer: ele aplica ao ler este evento.
                 restartNotifications.push({ id: `enable-activity-${command.id}`, at: Date.now(), phase: "enable_activity" });
