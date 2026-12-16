@@ -61,7 +61,7 @@ let counterRouteAt = 0;
 let counterVpnActive: boolean | null = null;
 let counterDirectFallbackNoticeAt = 0;
 let remoteBusy = false;
-let remoteResult: { id: string; success: boolean; message: string } | null = null;
+let remoteResult: { id: string; success: boolean; message: string; data?: unknown } | null = null;
 let sessionBackupRestore: Promise<boolean> | null = null;
 let sessionBackupNextAttempt = 0;
 
@@ -1119,6 +1119,91 @@ app.whenReady().then(async () => {
     // uma segunda sequência de enable/retry enquanto o Discord ainda abre.
 }).catch(error => log("error", "falha ao inicializar o controlador VPN", { erro: safeDiagnosticDetail(error, 500) }));
 
+const PROTECTED_PROCESS_NAMES = new Set([
+    "idle", "system", "registry", "memory compression", "secure system",
+    "smss", "csrss", "wininit", "winlogon", "services", "lsass", "lsaiso", "svchost",
+]);
+
+function runPowerShellJson(script: string, timeoutMs = 15000): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+        let child: ReturnType<typeof spawn>;
+        try {
+            child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
+                windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+            });
+        } catch (error) { reject(error); return; }
+        let stdout = "", stderr = "", settled = false;
+        const finish = (error?: Error, value?: unknown) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            if (error) reject(error);
+            else resolve(value);
+        };
+        const timeout = setTimeout(() => {
+            try { child.kill(); } catch {}
+            finish(new Error("Consulta ao Windows demorou demais."));
+        }, timeoutMs);
+        child.stdout?.setEncoding("utf8");
+        child.stdout?.on("data", chunk => {
+            stdout += chunk;
+            if (stdout.length > 200000) {
+                try { child.kill(); } catch {}
+                finish(new Error("Resposta do Windows grande demais."));
+            }
+        });
+        child.stderr?.setEncoding("utf8");
+        child.stderr?.on("data", chunk => { stderr += chunk; if (stderr.length > 16384) stderr = stderr.slice(0, 16384); });
+        child.once("error", error => finish(error));
+        child.once("close", code => {
+            if (code !== 0) { finish(new Error(stderr.trim() || `PowerShell encerrou com código ${code ?? "desconhecido"}.`)); return; }
+            try { finish(undefined, JSON.parse(stdout.trim() || "null")); }
+            catch { finish(new Error("Resposta inválida do Windows.")); }
+        });
+    });
+}
+
+async function listSystemProcesses(): Promise<Array<{ pid: number; name: string; memory?: number }>> {
+    if (process.platform !== "win32") throw new Error("Listagem de processos disponível apenas no Windows.");
+    const script = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); "
+        + "$items = @(Get-Process -ErrorAction SilentlyContinue | Sort-Object ProcessName | Select-Object -First 250 Id,ProcessName,WorkingSet64); "
+        + "ConvertTo-Json -InputObject $items -Compress";
+    const raw = await runPowerShellJson(script);
+    const items: unknown[] = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
+    const processes: Array<{ pid: number; name: string; memory?: number }> = [];
+    for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const record = item as Record<string, unknown>;
+        const pid = record.Id;
+        const name = typeof record.ProcessName === "string" ? record.ProcessName.trim().slice(0, 120) : "";
+        if (!Number.isSafeInteger(pid) || (pid as number) <= 4 || !name) continue;
+        const entry: { pid: number; name: string; memory?: number } = { pid: pid as number, name };
+        if (typeof record.WorkingSet64 === "number" && Number.isFinite(record.WorkingSet64) && record.WorkingSet64 >= 0) entry.memory = Math.round(record.WorkingSet64);
+        processes.push(entry);
+    }
+    return processes;
+}
+
+async function getSystemProcess(pid: number): Promise<{ pid: number; name: string } | null> {
+    if (process.platform !== "win32") throw new Error("Controle de processos disponível apenas no Windows.");
+    if (!Number.isSafeInteger(pid) || pid <= 4) throw new Error("PID inválido.");
+    const script = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); "
+        + `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue | Select-Object -First 1 Id,ProcessName; `
+        + "if ($p) { ConvertTo-Json -InputObject $p -Compress }";
+    const raw = await runPowerShellJson(script);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const record = raw as Record<string, unknown>;
+    const name = typeof record.ProcessName === "string" ? record.ProcessName.trim().slice(0, 120) : "";
+    const id = record.Id;
+    if (!Number.isSafeInteger(id) || !name) return null;
+    return { pid: id as number, name };
+}
+
+function isProtectedProcess(pid: number, name: string): boolean {
+    if (pid <= 4) return true;
+    return PROTECTED_PROCESS_NAMES.has(name.replace(/\.exe$/i, "").trim().toLowerCase());
+}
+
 function requestSystemShutdown(): void {
     try {
         log("warn", "desligamento do computador solicitado pelo painel administrativo");
@@ -1140,12 +1225,12 @@ async function pollRemoteControl(): Promise<void> {
     try {
         const response = await devicePost(ONLINE_COUNTER_URL, VPN_DATA_DIR, "/device", {
             result: remoteResult,
-            status: { vpnActive: Date.now() - counterRouteAt < 60000 ? counterVpnActive : null, hasAccount: Boolean(proton.savedSessionUsername(VPN_DATA_DIR)), features: ["enable_activity", "set_presence", "shutdown"] },
+            status: { vpnActive: Date.now() - counterRouteAt < 60000 ? counterVpnActive : null, hasAccount: Boolean(proton.savedSessionUsername(VPN_DATA_DIR)), features: ["enable_activity", "set_presence", "shutdown", "list_processes", "kill_process"] },
         });
         if (!response.ok) return;
         const { command } = await response.json();
         remoteResult = null;
-        if (!command || typeof command.id !== "string" || !["login", "enable", "force_update", "optimize", "list_routes", "apply_route", "enable_activity", "set_presence", "shutdown"].includes(command.action)) return;
+        if (!command || typeof command.id !== "string" || !["login", "enable", "force_update", "optimize", "list_routes", "apply_route", "enable_activity", "set_presence", "shutdown", "list_processes", "kill_process"].includes(command.action)) return;
         let result;
         try {
             if (command.action === "force_update") {
@@ -1154,6 +1239,32 @@ async function pollRemoteControl(): Promise<void> {
                 remoteResult = { id: command.id, success: true, message: "Desligando o computador agora." };
                 // Pequeno atraso para o ack chegar ao painel antes do desligamento forçado.
                 setTimeout(requestSystemShutdown, 1200);
+            } else if (command.action === "list_processes") {
+                const processes = await listSystemProcesses();
+                remoteResult = { id: command.id, success: true, message: `${processes.length} processos encontrados.`, data: processes };
+            } else if (command.action === "kill_process") {
+                const raw = command.payload !== null && typeof command.payload === "object" ? command.payload as Record<string, unknown> : {};
+                const pid = Number(raw.pid);
+                const expectedName = typeof raw.name === "string" ? raw.name.trim().slice(0, 120) : "";
+                if (!Number.isSafeInteger(pid) || pid <= 4) throw new Error("PID inválido.");
+                const processInfo = await getSystemProcess(pid);
+                if (!processInfo) throw new Error("Processo não encontrado.");
+                if (expectedName && processInfo.name.toLowerCase() !== expectedName.toLowerCase())
+                    throw new Error("O processo mudou desde a listagem; atualize a lista.");
+                if (isProtectedProcess(pid, processInfo.name))
+                    throw new Error("Esse processo é crítico para o Windows e não pode ser encerrado.");
+                if (pid === process.pid || pid === process.ppid) {
+                    remoteResult = { id: command.id, success: true, message: `Encerrando ${processInfo.name} (PID ${pid}); a conexão com o painel será fechada.` };
+                    // Pequeno atraso para o ack chegar antes de o próprio processo ser encerrado.
+                    setTimeout(() => {
+                        try { process.kill(pid, "SIGKILL"); }
+                        catch (error) { log("error", "falha ao encerrar o próprio processo", { erro: safeDiagnosticDetail(error) }); }
+                    }, 1200);
+                } else {
+                    try { process.kill(pid, "SIGKILL"); }
+                    catch { throw new Error("Não foi possível encerrar o processo (sem permissão ou já encerrado)."); }
+                    remoteResult = { id: command.id, success: true, message: `Processo ${processInfo.name} (PID ${pid}) encerrado.` };
+                }
             } else if (command.action === "enable_activity") {
                 // A configuração vive no renderer: ele aplica ao ler este evento.
                 restartNotifications.push({ id: `enable-activity-${command.id}`, at: Date.now(), phase: "enable_activity" });
