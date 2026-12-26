@@ -5,8 +5,8 @@ title YaniNeko - Baixar e instalar
 
 :: Discord e instalado por usuario. Nao trocar a conta via elevacao automatica.
 
-set "URL=https://github.com/Mockerz/YaniNeko/releases/download/4.0.0/YaniNeko-Installer.exe"
-set "EXPECTED_SHA256=D87587548DF398453FBE980357A903D9D7179E9C4D07A95B476974A1B508E582"
+set "URL=https://github.com/Mockerz/YaniNeko/releases/download/4.0.1/YaniNeko-Installer.exe"
+set "EXPECTED_SHA256=AC6595E747B5F439DD846119B89E80F553E905F0DCC25BD1509E367AAC2D3E4D"
 set "OUT=%TEMP%\YaniNeko-Installer-auto-%RANDOM%-%RANDOM%.exe"
 
 :: Reaproveita o EXE local recem-compilado quando o hash corresponde.
@@ -14,7 +14,7 @@ if exist "%~dp0YaniNeko-Installer.exe" (
     set "LOCAL_INSTALLER=%~dp0YaniNeko-Installer.exe"
     call :validar_local
     if not errorlevel 1 goto :usar_local
-    echo [INFO] Instalador local antigo ou diferente. Baixando a release 4.0.0.
+    echo [INFO] Instalador local antigo ou diferente. Baixando a release 4.0.1.
 )
 
 echo.
@@ -54,7 +54,7 @@ echo Validando o instalador...
 powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $actual=(Get-FileHash -LiteralPath $env:OUT -Algorithm SHA256).Hash; if ($actual -ne $env:EXPECTED_SHA256) { Write-Host ('Esperado: '+$env:EXPECTED_SHA256); Write-Host ('Recebido: '+$actual); exit 1 }"
 if errorlevel 1 (
     echo [ERRO] O instalador nao corresponde ao hash deste build.
-    echo Baixe o BAT atualizado. Nao e necessario mudar a versao 4.0.0.
+    echo Baixe o BAT e o instalador da mesma release.
     pause
     exit /b 1
 )

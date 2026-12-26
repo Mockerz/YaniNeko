@@ -252,7 +252,10 @@ def install_pnpm(tools: Path):
         run([node, str(npm_cli), "install", "--prefix", str(prefix), "--no-audit", "--no-fund",
              "--ignore-scripts", f"pnpm@{PNPM_VERSION}"])
     PNPM_COMMAND = [node, str(cli)]
-    log("OK: " + run([*PNPM_COMMAND, "--version"]).stdout.strip())
+    actual = run([*PNPM_COMMAND, "--version"]).stdout.strip()
+    if actual != PNPM_VERSION:
+        fail(f"pnpm incorreto: esperado {PNPM_VERSION}, encontrado {actual}.")
+    log("OK: pnpm " + actual)
 
 
 def download_plugin(work: Path, script_dir: Path) -> Path:
@@ -295,6 +298,12 @@ def prepare_vencord(install_root: Path, plugin_source: Path):
         run(["git", "remote", "add", "origin", VENCORD_REPO], cwd=vencord)
     run(["git", "fetch", "--depth", "1", "origin", VENCORD_COMMIT], cwd=vencord)
     run(["git", "reset", "--hard", "FETCH_HEAD"], cwd=vencord)
+    actual_commit = run(["git", "rev-parse", "HEAD"], cwd=vencord).stdout.strip()
+    if actual_commit != VENCORD_COMMIT:
+        fail(f"Revisão Vencord incorreta: {actual_commit}. Esperado {VENCORD_COMMIT}.")
+    package_manager = json.loads((vencord / "package.json").read_text(encoding="utf-8")).get("packageManager", "")
+    if package_manager != f"pnpm@{PNPM_VERSION}":
+        fail(f"A revisão Vencord declara {package_manager}, mas o instalador usa pnpm@{PNPM_VERSION}.")
     run(["git", "clean", "-fdx", "--exclude=node_modules"], cwd=vencord)
     plugin = vencord / "src" / "userplugins" / "LefferzinBypass"
     shutil.rmtree(plugin, ignore_errors=True)
@@ -512,7 +521,10 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         assert "auto-update.cjs" in REQUIRED
         assert re.fullmatch(r"[a-f0-9]{64}", INSTALLER_SHA256)
+        assert re.fullmatch(r"[a-f0-9]{40}", VENCORD_COMMIT)
+        assert re.fullmatch(r"\d+\.\d+\.\d+", PNPM_VERSION)
         print("YaniNeko installer self-test OK: auto-update enabled")
+        print(f"Vencord: {VENCORD_COMMIT} | pnpm: {PNPM_VERSION}")
         raise SystemExit(0)
     code = main()
     if sys.stdin is not None and sys.stdin.isatty():
