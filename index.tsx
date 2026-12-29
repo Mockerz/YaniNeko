@@ -20,7 +20,7 @@ import { Logger } from "@utils/Logger";
 import { useAwaiter } from "@utils/react";
 import definePlugin, { OptionType, PluginNative } from "@utils/types";
 import { findStoreLazy } from "@webpack";
-import { Constants, MaskedLink, Modal, React, RestAPI, SearchableSelect, TextInput, Tooltip, UserStore, openModal, useEffect, useState } from "@webpack/common";
+import { Constants, createRoot, MaskedLink, Modal, React, RestAPI, SearchableSelect, TextInput, Tooltip, UserStore, openModal, useEffect, useState } from "@webpack/common";
 
 import {
     evaluateStreamObservation,
@@ -466,7 +466,14 @@ function AboutPlugin() {
     return <VpnPanel />;
 }
 
+const SATISFY_SITE = "https://satisfy-beta.vercel.app/";
+
 const settings = definePluginSettings({
+    bannerEnabled: { type: OptionType.BOOLEAN, description: "Mostrar banner", hidden: true, default: false },
+    bannerTitle: { type: OptionType.STRING, description: "Título do banner", hidden: true, default: "Satisfy" },
+    bannerImage: { type: OptionType.STRING, description: "Imagem do banner", hidden: true, default: "" },
+    bannerButton: { type: OptionType.STRING, description: "Texto do botão", hidden: true, default: "Jogar agora" },
+    bannerLink: { type: OptionType.STRING, description: "Link do banner", hidden: true, default: SATISFY_SITE },
     updateFrequency: {
         type: OptionType.SELECT,
         displayName: "Frequência de atualização",
@@ -931,6 +938,7 @@ function VpnPanel() {
             <Paragraph style={{ margin: 0, padding: "10px 12px", borderRadius: "8px", background: statusBg, color: statusColor, fontSize: "14px", fontWeight: 600 }}>
                 <strong>Status:</strong> {statusLabel}
             </Paragraph>
+            <BannerSettings />
             {actionMessage && <Paragraph role="status" aria-live="polite">{actionMessage}</Paragraph>}
 
             {Native && status?.state === "blocked_external" && (
@@ -1488,6 +1496,116 @@ function BypassSettings() {
     );
 }
 
+
+const bannerKeys = ["bannerEnabled", "bannerTitle", "bannerImage", "bannerButton", "bannerLink"] as const;
+
+function bannerUrl(value: string) {
+    try {
+        const url = new URL(value);
+        if (url.protocol === "https:" && !url.username && !url.password) return url.href;
+    } catch { /* Campo vazio ou ainda em edição. */ }
+    return "";
+}
+
+function BannerOptions({ onClose }: { onClose: () => void; }) {
+    const [open, setOpen] = useState(false);
+    const trigger = React.useRef<HTMLButtonElement>(null);
+    return <div className="yn-banner-options"
+        onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
+        }}
+        onKeyDown={event => {
+            if (event.key === "Escape" && open) {
+                event.stopPropagation();
+                setOpen(false);
+                trigger.current?.focus();
+            }
+        }}>
+        <button type="button" ref={trigger} aria-label="Opções do banner" aria-expanded={open}
+            onClick={() => setOpen(value => !value)}>•••</button>
+        {open && <button type="button" className="yn-banner-close" onClick={onClose}>Fechar</button>}
+    </div>;
+}
+
+function MissionBanner({ preview = false }: { preview?: boolean; }) {
+    const config = settings.use([...bannerKeys]);
+    const [dismissed, setDismissed] = useState(false);
+    const [failed, setFailed] = useState("");
+    const image = bannerUrl(config.bannerImage);
+    const link = bannerUrl(config.bannerLink);
+    const title = config.bannerTitle.trim() || "YaniNeko";
+    const button = config.bannerButton.trim() || "Saiba mais";
+    if (!preview && (dismissed || !config.bannerEnabled || !link)) return null;
+    const options = !preview && <BannerOptions onClose={() => setDismissed(true)} />;
+    if (!image && title.toLowerCase() === "satisfy") {
+        const content = <><span className="yn-satisfy-art" aria-hidden="true"><span className="yn-beta">BETA</span></span><span className="yn-satisfy-cta">{button}</span></>;
+        return <><div className="yn-mission yn-satisfy">
+            {link === SATISFY_SITE && VencordNative?.native?.openExternal
+                ? <button type="button" title={link} aria-label={`${button} Satisfy Beta`}
+                    onClick={async () => {
+                        try {
+                            await VencordNative.native.openExternal(SATISFY_SITE);
+                        } catch {
+                            showToast("Não foi possível abrir o site do Satisfy.", "failure");
+                        }
+                    }}>{content}</button>
+                : link
+                    ? <MaskedLink href={link} aria-label={`${button} Satisfy Beta`} title={link}>{content}</MaskedLink>
+                    : <div>{content}</div>}
+        </div>{options}</>;
+    }
+    return <><div className="yn-mission">
+        {image && image !== failed
+            ? <img src={image} alt="" referrerPolicy="no-referrer" onError={() => setFailed(image)} />
+            : <span aria-hidden="true">YN</span>}
+        <strong title={title}>{title}</strong>
+        {link ? <MaskedLink href={link} title={link}>{button}</MaskedLink> : <span>{button}</span>}
+    </div>{options}</>;
+}
+
+function BannerSettings() {
+    const config = settings.use([...bannerKeys]);
+    return <details className="yn-banner-editor">
+        <summary>Banner do YaniNeko</summary>
+        <MissionBanner preview />
+        {([
+            ["bannerTitle", "Título"],
+            ["bannerImage", "Imagem HTTPS (deixe em branco para usar a capa do Satisfy)"],
+            ["bannerButton", "Texto do botão"],
+            ["bannerLink", "Destino do botão (HTTPS)"]
+        ] as const).map(([key, label]) => <div key={key}>
+            <Paragraph>{label}</Paragraph>
+            <TextInput value={config[key]} onChange={value => { settings.store[key] = value; }} />
+        </div>)}
+        {!bannerUrl(config.bannerLink) && <Paragraph>Informe um link HTTPS válido para exibir o banner.</Paragraph>}
+        <SettingsToggle label="Mostrar banner neste Discord"
+            description="Substitui o aviso de missão acima dos controles de voz."
+            value={config.bannerEnabled} onClick={() => { settings.store.bannerEnabled = !config.bannerEnabled; }} />
+    </details>;
+}
+
+let stopBanner: (() => void) | undefined;
+
+function mountBanner() {
+    const host = document.createElement("div");
+    host.className = "yn-banner-host";
+    const root = createRoot(host);
+    root.render(<ErrorBoundary noop><MissionBanner /></ErrorBoundary>);
+    const attach = () => {
+        if (host.isConnected && host.parentElement?.firstElementChild === host) return;
+        const panel = document.querySelector('section[class^="panels_"], section[class*=" panels_"], [class^="sidebar_"] [class^="panels_"]');
+        if (panel && panel.firstElementChild !== host) panel.prepend(host);
+    };
+    const observer = new MutationObserver(attach);
+    observer.observe(document.body, { childList: true, subtree: true });
+    attach();
+    return () => {
+        observer.disconnect();
+        root.unmount();
+        host.remove();
+    };
+}
+
 function QuickMenuSettings() {
     const { showActivity, showSidebarConfig, sidebarButtonColor, updateFrequency } = settings.use([
         "showActivity",
@@ -1776,6 +1894,7 @@ function QuickMenuSettings() {
                 </div>
             </div>
 
+            <BannerSettings />
             {actionMessage && <Paragraph role="status" aria-live="polite">{actionMessage}</Paragraph>}
         </div>
     );
@@ -1892,6 +2011,7 @@ const plugin = definePlugin({
     },
 
     start() {
+        stopBanner = mountBanner();
         settingsPlugin = plugin;
         setSettingsServerVisibility(settings.store.showSidebarConfig !== false);
         lastVpnNotification = null;
@@ -1915,6 +2035,8 @@ const plugin = definePlugin({
     },
 
     stop() {
+        stopBanner?.();
+        stopBanner = undefined;
         if (settingsServerRegistered) {
             removeServerListElement(ServerListRenderPosition.In, SettingsServer);
             settingsServerRegistered = false;
