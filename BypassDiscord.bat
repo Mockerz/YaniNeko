@@ -13,7 +13,7 @@ set "OUT=%TEMP%\YaniNeko-Installer-auto-%RANDOM%-%RANDOM%.exe"
 if exist "%~dp0instalar_yanineko.py" (
     where py.exe >nul 2>&1
     if errorlevel 1 (
-        echo [ERRO] Esta versao corrigida requer o Python Launcher (py.exe).
+        echo [ERRO] Esta versao corrigida requer o Python Launcher ^(py.exe^).
         echo Instale Python 3 para Windows e execute este BAT novamente, ou rode:
         echo py -3 "%~dp0instalar_yanineko.py"
         pause
