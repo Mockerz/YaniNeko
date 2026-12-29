@@ -469,7 +469,7 @@ function AboutPlugin() {
 const SATISFY_SITE = "https://satisfy-beta.vercel.app/";
 
 const settings = definePluginSettings({
-    bannerEnabled: { type: OptionType.BOOLEAN, description: "Mostrar banner", hidden: true, default: false },
+    bannerEnabled: { type: OptionType.BOOLEAN, description: "Mostrar banner", hidden: true, default: true },
     bannerTitle: { type: OptionType.STRING, description: "Título do banner", hidden: true, default: "Satisfy" },
     bannerImage: { type: OptionType.STRING, description: "Imagem do banner", hidden: true, default: "" },
     bannerButton: { type: OptionType.STRING, description: "Texto do botão", hidden: true, default: "Jogar agora" },

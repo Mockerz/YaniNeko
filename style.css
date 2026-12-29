@@ -602,14 +602,33 @@
 
 .yn-banner-host:empty { display: none; }
 .yn-banner-host { flex: none; width: 100%; }
-/* Só substitui avisos irmãos do banner enquanto houver uma campanha válida. */
+/* Oculta qualquer banner/promo irmão (quests, Nitro, boosts, billboards, missões, etc.)
+   enquanto o nosso banner estiver montado, preservando controles de voz/conta/avatar. */
 .yn-banner-host:has(> .yn-mission) ~ :is(
     [class*="quest" i],
+    [class*="premiumPromotion" i],
+    [class*="nitroUpsell" i],
+    [class*="billboard" i],
+    [class*="missionPanel" i],
+    [class*="boostProgress" i],
+    [class*="promotion" i],
+    [class*="announcement" i],
+    [class*="banner" i],
     [data-list-item-id*="quest" i],
     [aria-label*="missão" i],
     [aria-label*="quest" i],
-    :has([class*="questBar" i], [class*="questPanel" i], img[src*="/quests/"], a[href*="/quests/"])
-):not(:has([class*="voice" i], [class*="account" i], [class*="avatarWrapper" i])) {
+    :has(
+        [class*="questBar" i],
+        [class*="questPanel" i],
+        [class*="premiumPromotion" i],
+        [class*="nitroUpsell" i],
+        [class*="billboard" i],
+        img[src*="/quests/"],
+        a[href*="/quests/"],
+        a[href*="/nitro"],
+        a[href*="/billboard"]
+    )
+):not(:has([class*="voice" i], [class*="account" i], [class*="avatarWrapper" i], [class*="connection" i], [class*="rtcConnection" i])) {
     display: none !important;
 }
 .yn-mission {
